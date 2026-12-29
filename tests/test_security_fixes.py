@@ -13,7 +13,8 @@ import pytest
 from app.core.security import ALGORITHM, SECRET_KEY
 from app.db.schema_intelligence import get_database_schema
 from app.safety.permissions import check_sql_permissions, get_allowed_tables
-from app.safety.pii import mask_pii
+from app.safety.pii import mask_pii, validate_pii_sql
+from app.safety.validator import validate_sql
 
 
 def _make_token(username: str = "analyst", role: str = "analyst") -> str:
@@ -272,7 +273,7 @@ def test_analyst_ask_blocks_corrected_sql_targeting_audit_logs():
 
 
 # ========================================
-# FIX 3: EMAIL MASKING WITH ALIASES, FUNCTIONS & CONCATENATION
+# FIX 3: EMAIL MASKING & STRICT EMAIL SELECT RULE
 # ========================================
 
 @pytest.mark.parametrize(
@@ -289,96 +290,6 @@ def test_analyst_ask_blocks_corrected_sql_targeting_audit_logs():
             {"Email": "a***@company.com"},
         ),
         (
-            "SELECT LOWER(email) AS contact FROM employees",
-            {"contact": "arun@company.com"},
-            {"contact": "a***@company.com"},
-        ),
-        (
-            "SELECT UPPER(email) AS contact FROM employees",
-            {"contact": "ARUN@COMPANY.COM"},
-            {"contact": "A***@COMPANY.COM"},
-        ),
-        (
-            "SELECT TRIM(email) FROM employees",
-            {"btrim": "arun@company.com"},
-            {"btrim": "a***@company.com"},
-        ),
-        (
-            "SELECT email::text AS contact FROM employees",
-            {"contact": "arun@company.com"},
-            {"contact": "a***@company.com"},
-        ),
-        (
-            "SELECT COALESCE(email, 'none') AS contact FROM employees",
-            {"contact": "arun@company.com"},
-            {"contact": "a***@company.com"},
-        ),
-        (
-            "SELECT COALESCE(email, 'none') AS contact FROM employees",
-            {"contact": "none"},
-            {"contact": "none"},
-        ),
-        (
-            "SELECT CONCAT(name, ' <', email, '>') AS info FROM employees",
-            {"info": "Arun Kumar <arun@company.com>"},
-            {"info": "Arun Kumar <a***@company.com>"},
-        ),
-        (
-            "SELECT name || ': ' || email AS info FROM employees",
-            {"info": "Arun Kumar: arun@company.com"},
-            {"info": "Arun Kumar: a***@company.com"},
-        ),
-        (
-            "SELECT CONCAT_WS(' ', name, email) AS info FROM employees",
-            {"info": "Arun Kumar arun@company.com"},
-            {"info": "Arun Kumar a***@company.com"},
-        ),
-        (
-            "SELECT STRING_AGG(email, ', ') AS emails FROM employees",
-            {"emails": "arun@company.com, priya@company.com"},
-            {"emails": "a***@company.com, p***@company.com"},
-        ),
-        (
-            "SELECT ARRAY_AGG(email) AS emails FROM employees",
-            {"emails": ["arun@company.com", "priya@company.com"]},
-            {"emails": ["a***@company.com", "p***@company.com"]},
-        ),
-        (
-            "SELECT SUBSTRING(email, 1, 10) AS partial FROM employees",
-            {"partial": "arun@compa"},
-            {"partial": "***"},
-        ),
-        (
-            "SELECT LEFT(email, 5) AS prefix FROM employees",
-            {"prefix": "arun@"},
-            {"prefix": "***"},
-        ),
-        (
-            "SELECT RIGHT(email, 5) AS suffix FROM employees",
-            {"suffix": "y.com"},
-            {"suffix": "***"},
-        ),
-        (
-            "SELECT SPLIT_PART(email, '@', 1) AS username FROM employees",
-            {"username": "arun"},
-            {"username": "***"},
-        ),
-        (
-            "SELECT REPLACE(email, '@', ' [at] ') AS obfuscated FROM employees",
-            {"obfuscated": "arun [at] company.com"},
-            {"obfuscated": "***"},
-        ),
-        (
-            "SELECT REVERSE(email) AS rev FROM employees",
-            {"rev": "moc.ynapmoc@nura"},
-            {"rev": "***"},
-        ),
-        (
-            "SELECT CONCAT(name, ' ', REVERSE(email)) AS sneaky FROM employees",
-            {"sneaky": "Arun moc.ynapmoc@nura"},
-            {"sneaky": "***"},
-        ),
-        (
             "WITH c AS (SELECT email AS contact FROM employees) SELECT contact FROM c",
             {"contact": "arun@company.com"},
             {"contact": "a***@company.com"},
@@ -389,14 +300,9 @@ def test_analyst_ask_blocks_corrected_sql_targeting_audit_logs():
             {"contact": "a***@company.com"},
         ),
         (
-            "SELECT LOWER(contact) AS c FROM (SELECT email AS contact FROM employees) sub",
-            {"c": "arun@company.com"},
-            {"c": "a***@company.com"},
-        ),
-        (
-            "WITH c AS (SELECT SPLIT_PART(email, '@', 1) AS u FROM employees) SELECT u AS handle FROM c",
-            {"handle": "arun"},
-            {"handle": "***"},
+            "SELECT contact FROM (SELECT email AS contact FROM employees) sub",
+            {"contact": "arun@company.com"},
+            {"contact": "a***@company.com"},
         ),
         (
             "SELECT COUNT(email) AS total FROM employees",
@@ -408,15 +314,105 @@ def test_analyst_ask_blocks_corrected_sql_targeting_audit_logs():
             {"name": "Arun Kumar", "contact": "arun@company.com"},
             {"name": "Arun Kumar", "contact": "a***@company.com"},
         ),
-        (
-            "SELECT CASE WHEN email LIKE '%@%' THEN name ELSE 'N/A' END AS label FROM employees",
-            {"label": "Arun Kumar"},
-            {"label": "Arun Kumar"},
-        ),
     ],
 )
-def test_mask_pii_with_sql_expressions(sql, row, expected):
+def test_mask_pii_with_allowed_sql_expressions(sql, row, expected):
+    allowed, _ = validate_pii_sql(sql)
+    assert allowed is True
+    safe, _ = validate_sql(sql)
+    assert safe is True
     assert mask_pii(row, sql=sql) == expected
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT email FROM employees",
+        "SELECT e.email FROM employees e",
+        "SELECT email AS contact FROM employees",
+        'SELECT e.email AS "Email" FROM employees e',
+        "SELECT COUNT(email) FROM employees",
+        "SELECT COUNT(DISTINCT email) AS cnt FROM employees",
+        "SELECT contact FROM (SELECT email AS contact FROM employees) sub",
+        "SELECT COUNT(contact) FROM (SELECT email AS contact FROM employees) sub",
+        "WITH c AS (SELECT email AS contact FROM employees) SELECT contact FROM c",
+        "SELECT * FROM (SELECT email AS contact FROM employees) sub",
+        "SELECT name, email AS contact FROM employees",
+        "SELECT name FROM employees WHERE email IS NOT NULL",
+        "SELECT email_count + 1 FROM (SELECT COUNT(email) AS email_count FROM employees) sub",
+    ],
+)
+def test_strict_email_rule_allows_plain_and_count(sql):
+    allowed, message = validate_pii_sql(sql)
+    assert allowed is True, message
+    safe, val_message = validate_sql(sql)
+    assert safe is True, val_message
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT TRIM(email) FROM employees",
+        "SELECT BTRIM(email) FROM employees",
+        "SELECT LTRIM(email) FROM employees",
+        "SELECT RTRIM(email) FROM employees",
+        "SELECT CAST(email AS CHAR(1)) FROM employees",
+        "SELECT CAST(email AS VARCHAR(3)) FROM employees",
+        "SELECT email::char(1) FROM employees",
+        "SELECT email::varchar(5) FROM employees",
+        "SELECT email::text AS contact FROM employees",
+        "SELECT ASCII(email) FROM employees",
+        "SELECT ASCII(SUBSTRING(email, 1, 1)) FROM employees",
+        "SELECT LENGTH(email) FROM employees",
+        "SELECT STRPOS(email, '@') FROM employees",
+        "SELECT POSITION('@' IN email) FROM employees",
+        "SELECT LOWER(email) AS contact FROM employees",
+        "SELECT UPPER(email) AS contact FROM employees",
+        "SELECT COALESCE(email, 'none') AS contact FROM employees",
+        "SELECT NULLIF(email, '') AS contact FROM employees",
+        "SELECT CONCAT(name, ' <', email, '>') AS info FROM employees",
+        "SELECT name || ': ' || email AS info FROM employees",
+        "SELECT CONCAT_WS(' ', name, email) AS info FROM employees",
+        "SELECT MIN(email) FROM employees",
+        "SELECT MAX(email) FROM employees",
+        "SELECT STRING_AGG(email, ', ') FROM employees",
+        "SELECT ARRAY_AGG(email) FROM employees",
+        "SELECT SUBSTRING(email, 1, 10) AS partial FROM employees",
+        "SELECT LEFT(email, 5) AS prefix FROM employees",
+        "SELECT RIGHT(email, 5) AS suffix FROM employees",
+        "SELECT SPLIT_PART(email, '@', 1) AS username FROM employees",
+        "SELECT REPLACE(email, '@', ' [at] ') AS obfuscated FROM employees",
+        "SELECT REVERSE(email) AS rev FROM employees",
+        "SELECT CONCAT(name, ' ', REVERSE(email)) AS sneaky FROM employees",
+        "SELECT CASE WHEN id > 0 THEN email ELSE 'none' END AS c FROM employees",
+        "SELECT CASE WHEN email LIKE 'a%' THEN 1 ELSE 0 END AS c FROM employees",
+        "SELECT COUNT(LOWER(email)) FROM employees",
+        "SELECT COUNT(email, 1) FROM employees",
+        "SELECT COUNT(email) + 1 FROM employees",
+        "SELECT COUNT(email) FILTER (WHERE email LIKE 'a%') FROM employees",
+        "SELECT (email) FROM employees",
+        "SELECT email || '' FROM employees",
+        "SELECT contact FROM (SELECT TRIM(email) AS contact FROM employees) sub",
+        "SELECT contact FROM (SELECT CAST(email AS CHAR(1)) AS contact FROM employees) sub",
+        "SELECT TRIM(contact) FROM (SELECT email AS contact FROM employees) sub",
+        "SELECT CAST(contact AS CHAR(1)) FROM (SELECT email AS contact FROM employees) sub",
+        "SELECT LOWER(contact) AS c FROM (SELECT email AS contact FROM employees) sub",
+        "WITH c AS (SELECT email AS contact FROM employees) SELECT CAST(contact AS CHAR(1)) FROM c",
+        "WITH c AS (SELECT email AS contact FROM employees) SELECT TRIM(contact) FROM c",
+        "WITH c AS (SELECT SPLIT_PART(email, '@', 1) AS u FROM employees) SELECT u AS handle FROM c",
+        "SELECT (SELECT email FROM employees LIMIT 1) AS c FROM departments",
+        "SELECT (SELECT TRIM(email) FROM employees LIMIT 1) AS c FROM departments",
+        "SELECT name FROM employees WHERE id IN (SELECT TRIM(email) FROM employees)",
+        "SELECT name FROM employees WHERE id IN (SELECT ASCII(email) FROM employees)",
+    ],
+)
+def test_strict_email_rule_rejects_other_uses(sql):
+    allowed, message = validate_pii_sql(sql)
+    assert allowed is False
+    assert message
+    safe, val_message = validate_sql(sql)
+    assert safe is False
+    assert val_message
 
 
 def test_mask_pii_without_sql_still_masks_aliased_email():
@@ -453,6 +449,110 @@ def test_analyst_ask_masks_aliased_email_in_response():
     assert response.status_code == 200
     body = response.json()
     assert body["results"] == [{"contact": "a***@company.com"}]
+
+
+# ========================================
+# FIX 5: SQL FUNCTION ALLOWLIST
+# ========================================
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT query_to_xml('SELECT * FROM audit_logs', true, false, '')",
+        "SELECT table_to_xml('audit_logs', true, false, '')",
+        "SELECT query_to_json('SELECT * FROM audit_logs')",
+        "SELECT database_to_xml(true, false, '')",
+        "SELECT schema_to_xml('public', true, false, '')",
+        "SELECT * FROM query_to_xml('SELECT * FROM audit_logs', true, false, '')",
+        "SELECT * FROM table_to_xml('audit_logs', true, false, '')",
+        "SELECT pg_catalog.query_to_xml('SELECT 1', true, false, '')",
+        'SELECT "pg_catalog"."query_to_xml"(\'SELECT 1\', true, false, \'\')',
+        'SELECT "QUERY_TO_XML"(\'SELECT 1\', true, false, \'\')',
+        "SELECT pg_catalog.count(id) FROM employees",
+        "SELECT pg_read_file('/etc/passwd')",
+        "SELECT pg_ls_dir('.')",
+        "SELECT pg_sleep(5)",
+        "SELECT current_setting('config_file')",
+        "SELECT set_config('search_path', 'public', false)",
+        "SELECT dblink('host=evil', 'SELECT 1')",
+        "SELECT version()",
+        "SELECT current_user",
+        "SELECT session_user",
+        "SELECT ASCII('a')",
+        "SELECT encode('abc'::bytea, 'hex')",
+        "SELECT row_to_json(employees) FROM employees",
+        "SELECT name FROM employees WHERE pg_sleep(1) IS NULL",
+        "SELECT COUNT(*) FROM employees WHERE EXISTS (SELECT 1 FROM employees WHERE query_to_xml('SELECT 1', true, false, '') IS NOT NULL)",
+    ],
+)
+def test_validator_rejects_disallowed_functions(sql):
+    safe, message = validate_sql(sql)
+    assert safe is False
+    assert message
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT COUNT(*), COUNT(DISTINCT department_id) FROM employees",
+        "SELECT SUM(salary), AVG(salary), MIN(salary), MAX(salary) FROM employees",
+        "SELECT ROUND(AVG(salary), 2) FROM employees",
+        "SELECT FLOOR(salary), CEIL(salary), ABS(salary) FROM employees",
+        "SELECT COALESCE(salary, 0), NULLIF(salary, 0) FROM employees",
+        "SELECT DATE_TRUNC('month', sale_date) FROM sales",
+        "SELECT EXTRACT(YEAR FROM sale_date) FROM sales",
+        "SELECT DATE_PART('month', sale_date) FROM sales",
+        "SELECT TO_CHAR(sale_date, 'YYYY-MM') FROM sales",
+        "SELECT CURRENT_DATE",
+        "SELECT NOW()",
+        "SELECT AGE(sale_date) FROM sales",
+        "SELECT MAKE_DATE(2026, 1, 1)",
+        "SELECT LOWER(name), UPPER(name), INITCAP(name), TRIM(name), BTRIM(name), LENGTH(name) FROM employees",
+        "SELECT CONCAT(name, ' - ', id), CONCAT_WS(' ', name, id) FROM employees",
+        "SELECT SUBSTRING(name, 1, 3), LEFT(name, 3), RIGHT(name, 3), REPLACE(name, 'a', 'b') FROM employees",
+        "SELECT STRPOS(name, 'a'), POSITION('a' IN name), SPLIT_PART(name, ' ', 1) FROM employees",
+        "SELECT name FROM employees WHERE salary > 50000 AND department_id = 1 OR name LIKE 'A%'",
+        "SELECT name, CASE WHEN salary > 50000 THEN 'high' ELSE 'low' END FROM employees",
+        "SELECT CAST(salary AS INT), salary::numeric FROM employees",
+        "SELECT name || '!' FROM employees",
+        "SELECT 'query_to_xml' AS note FROM employees",
+    ],
+)
+def test_validator_allows_analytics_functions(sql):
+    safe, message = validate_sql(sql)
+    assert safe is True, message
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT query_to_xml('SELECT * FROM audit_logs', true, false, '')",
+        "SELECT table_to_xml('audit_logs', true, false, '')",
+        "SELECT TRIM(email) FROM employees",
+        "SELECT CAST(email AS CHAR(1)) FROM employees",
+        "SELECT ASCII(email) FROM employees",
+    ],
+)
+def test_analyst_ask_blocks_disallowed_functions_and_email_expressions(sql):
+    from app.api import analyst as analyst_module
+
+    client = TestClient(_create_test_app((analyst_module.router, "/analyst")))
+    token = _make_token("admin", "admin")
+
+    with patch.object(analyst_module.detector, "check", return_value="CLEAR"), \
+        patch.object(analyst_module.generator, "generate_sql", return_value=sql), \
+        patch.object(analyst_module, "execute_query") as mock_execute, \
+        patch.object(analyst_module, "log_query"):
+        response = client.post(
+            "/analyst/ask",
+            headers={"Authorization": f"Bearer {token}"},
+            json={"question": "Show data"},
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["safe"] is False
+    mock_execute.assert_not_called()
 
 
 # ========================================

@@ -12,190 +12,103 @@ EMAIL_PATTERN = re.compile(
     r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
 )
 
-_STATUS_RANK = {
-    "none": 0,
-    "email": 1,
-    "opaque": 2,
-}
 
-# Expressions that preserve the full email format (so regex masking
-# keeps surrounding text readable while hiding the email address).
-# Any other expression wrapping a PII column (e.g. SUBSTRING, LEFT,
-# RIGHT, SPLIT_PART, REPLACE, REVERSE) is treated as "opaque" and
-# string values are replaced with "***".
-_EMAIL_PRESERVING_NODES = (
-    exp.Alias,
-    exp.Column,
-    exp.Lower,
-    exp.Upper,
-    exp.Initcap,
-    exp.Trim,
-    exp.Cast,
-    exp.TryCast,
-    exp.Coalesce,
-    exp.Nullif,
-    exp.Concat,
-    exp.ConcatWs,
-    exp.DPipe,
-    exp.GroupConcat,
-    exp.ArrayAgg,
-    exp.Min,
-    exp.Max,
-    exp.Case,
-    exp.If,
-    exp.Paren,
-    exp.Subquery,
-)
-
-
-def _merge_status(left: str, right: str) -> str:
-    return left if _STATUS_RANK[left] >= _STATUS_RANK[right] else right
-
-
-def _resolve_expression_taint(
-    node: exp.Expression | None,
-    source_taints: dict[str, dict[str, str]],
+def _is_direct_pii_column(
+    node: exp.Expression,
+    source_pii_cols: dict[str, set[str]],
     active_sources: dict[str, str],
-) -> str:
+) -> bool:
+    if not isinstance(node, exp.Column):
+        return False
+
+    col_name = node.name.lower()
+    if col_name in PII_COLUMNS:
+        return True
+
+    table_ref = node.table.lower()
+    if table_ref:
+        source_name = active_sources.get(table_ref, table_ref)
+        return col_name in source_pii_cols.get(source_name, set())
+
+    return any(
+        col_name in source_pii_cols.get(source_name, set())
+        for source_name in set(active_sources.values())
+    )
+
+
+def _expression_references_pii(
+    node: exp.Expression | None,
+    source_pii_cols: dict[str, set[str]],
+    active_sources: dict[str, str],
+) -> bool:
     if node is None:
-        return "none"
-
-    if isinstance(node, exp.Literal):
-        return "none"
-
-    if isinstance(node, exp.Alias):
-        return _resolve_expression_taint(
-            node.this,
-            source_taints,
-            active_sources,
-        )
+        return False
 
     if isinstance(node, exp.Column):
-        col_name = node.name.lower()
-        table_ref = node.table.lower()
+        return _is_direct_pii_column(node, source_pii_cols, active_sources)
 
-        if col_name in PII_COLUMNS:
-            return "email"
-
-        if table_ref:
-            source_name = active_sources.get(table_ref, table_ref)
-            return source_taints.get(source_name, {}).get(col_name, "none")
-
-        status = "none"
-        for source_name in set(active_sources.values()):
-            source_status = source_taints.get(source_name, {}).get(
-                col_name, "none"
-            )
-            status = _merge_status(status, source_status)
-        return status
-
-    if isinstance(node, exp.Subquery):
-        sub_taints, _, _ = _analyze_query_taint(
-            node.this,
-            source_taints,
+    if isinstance(node, (exp.Select, exp.Union, exp.Subquery)):
+        inner_query = node.this if isinstance(node, exp.Subquery) else node
+        ok, _, inner_pii_cols, _, _ = _inspect_query_pii(
+            inner_query, source_pii_cols
         )
-        status = "none"
-        for col_status in sub_taints.values():
-            status = _merge_status(status, col_status)
-        return status
+        # If the inner subquery itself is invalid or outputs any PII column,
+        # treat it as referencing PII so scalar subqueries in SELECT are rejected.
+        return (not ok) or bool(inner_pii_cols)
 
-    if isinstance(node, exp.Case):
-        status = "none"
-        for if_node in node.args.get("ifs") or []:
-            branch_status = _resolve_expression_taint(
-                if_node.args.get("true"),
-                source_taints,
-                active_sources,
-            )
-            status = _merge_status(status, branch_status)
-        default_status = _resolve_expression_taint(
-            node.args.get("default"),
-            source_taints,
-            active_sources,
+    return any(
+        _expression_references_pii(child, source_pii_cols, active_sources)
+        for child in node.iter_expressions()
+    )
+
+
+def _is_allowed_count_of_pii(
+    count_node: exp.Count,
+    source_pii_cols: dict[str, set[str]],
+    active_sources: dict[str, str],
+) -> bool:
+    if count_node.expressions:
+        return False
+
+    target = count_node.this
+    if isinstance(target, exp.Star):
+        return True
+
+    if isinstance(target, exp.Column):
+        return True
+
+    if isinstance(target, exp.Distinct):
+        return (
+            len(target.expressions) == 1
+            and isinstance(target.expressions[0], exp.Column)
         )
-        return _merge_status(status, default_status)
 
-    if isinstance(node, exp.If):
-        true_status = _resolve_expression_taint(
-            node.args.get("true"),
-            source_taints,
-            active_sources,
-        )
-        false_status = _resolve_expression_taint(
-            node.args.get("false"),
-            source_taints,
-            active_sources,
-        )
-        return _merge_status(true_status, false_status)
-
-    if isinstance(node, _EMAIL_PRESERVING_NODES):
-        status = "none"
-        for child in node.iter_expressions():
-            child_status = _resolve_expression_taint(
-                child,
-                source_taints,
-                active_sources,
-            )
-            status = _merge_status(status, child_status)
-        return status
-
-    # Any non-preserving expression (e.g. SUBSTRING, SPLIT_PART,
-    # REPLACE, REVERSE, LEFT, RIGHT, custom functions).
-    # If any child touches a PII column, mark the output opaque.
-    for child in node.iter_expressions():
-        child_status = _resolve_expression_taint(
-            child,
-            source_taints,
-            active_sources,
-        )
-        if child_status != "none":
-            return "opaque"
-
-    return "none"
+    return not _expression_references_pii(
+        target, source_pii_cols, active_sources
+    )
 
 
-def _analyze_query_taint(
-    query: exp.Expression,
-    outer_source_taints: dict[str, dict[str, str]] | None = None,
-) -> tuple[dict[str, str], dict[int, str], bool]:
-    source_taints = {
-        name: cols.copy()
-        for name, cols in (outer_source_taints or {}).items()
+def _collect_sources(
+    query: exp.Select,
+    source_pii_cols: dict[str, set[str]],
+) -> tuple[bool, str, dict[str, str], dict[str, set[str]]]:
+    local_source_pii = {
+        name: cols.copy() for name, cols in source_pii_cols.items()
     }
 
-    if isinstance(query, exp.Subquery):
-        return _analyze_query_taint(query.this, source_taints)
-
-    if isinstance(query, exp.Union):
-        left_names, left_pos, left_star = _analyze_query_taint(
-            query.this, source_taints
-        )
-        right_names, right_pos, right_star = _analyze_query_taint(
-            query.expression, source_taints
-        )
-        names = left_names.copy()
-        for col_name, status in right_names.items():
-            names[col_name] = _merge_status(names.get(col_name, "none"), status)
-        positions = left_pos.copy()
-        for idx, status in right_pos.items():
-            positions[idx] = _merge_status(positions.get(idx, "none"), status)
-        return names, positions, (left_star or right_star)
-
-    if not isinstance(query, exp.Select):
-        return {}, {}, True
-
-    # Collect CTEs in order so later CTEs can reference earlier ones.
     cte_block = query.args.get("with_")
     if cte_block:
         for cte in cte_block.expressions:
             cte_name = cte.alias_or_name.lower()
-            if cte_name:
-                cte_taints, _, _ = _analyze_query_taint(
-                    cte.this, source_taints
-                )
-                source_taints[cte_name] = cte_taints
+            if not cte_name:
+                continue
+            ok, msg, cte_pii_cols, _, _ = _inspect_query_pii(
+                cte.this, local_source_pii
+            )
+            if not ok:
+                return False, msg, {}, {}
+            local_source_pii[cte_name] = cte_pii_cols
 
-    # Collect active sources in FROM and JOIN clauses.
     active_sources: dict[str, str] = {}
     from_clause = query.args.get("from_")
     sources = []
@@ -208,10 +121,12 @@ def _analyze_query_taint(
     for source_idx, source in enumerate(sources):
         if isinstance(source, exp.Subquery):
             sub_alias = (source.alias or f"__sub_{source_idx}").lower()
-            sub_taints, _, _ = _analyze_query_taint(
-                source.this, source_taints
+            ok, msg, sub_pii_cols, _, _ = _inspect_query_pii(
+                source.this, local_source_pii
             )
-            source_taints[sub_alias] = sub_taints
+            if not ok:
+                return False, msg, {}, {}
+            local_source_pii[sub_alias] = sub_pii_cols
             active_sources[sub_alias] = sub_alias
         elif isinstance(source, exp.Table):
             table_name = source.name.lower()
@@ -219,20 +134,91 @@ def _analyze_query_taint(
             active_sources[table_name] = table_name
             active_sources[alias] = table_name
 
-    name_taints: dict[str, str] = {}
-    pos_taints: dict[int, str] = {}
+    return True, "", active_sources, local_source_pii
+
+
+def _inspect_query_pii(
+    query: exp.Expression,
+    outer_source_pii: dict[str, set[str]] | None = None,
+) -> tuple[bool, str, set[str], set[int], bool]:
+    """Validate PII column usage in a query and return plain PII outputs.
+
+    Returns (allowed, message, pii_col_names, pii_col_positions, has_star).
+    """
+    source_pii = {
+        name: cols.copy() for name, cols in (outer_source_pii or {}).items()
+    }
+
+    if isinstance(query, exp.Subquery):
+        return _inspect_query_pii(query.this, source_pii)
+
+    if isinstance(query, exp.Union):
+        ok_l, msg_l, names_l, pos_l, star_l = _inspect_query_pii(
+            query.this, source_pii
+        )
+        if not ok_l:
+            return False, msg_l, set(), set(), True
+        ok_r, msg_r, names_r, pos_r, star_r = _inspect_query_pii(
+            query.expression, source_pii
+        )
+        if not ok_r:
+            return False, msg_r, set(), set(), True
+        return (
+            True,
+            "",
+            names_l | names_r,
+            pos_l | pos_r,
+            star_l or star_r,
+        )
+
+    if not isinstance(query, exp.Select):
+        return True, "", set(), set(), True
+
+    ok, msg, active_sources, local_source_pii = _collect_sources(
+        query, source_pii
+    )
+    if not ok:
+        return False, msg, set(), set(), True
+
+    # Also validate any nested subqueries in WHERE, HAVING, JOIN ON, etc.
+    select_ids = {id(expr) for expr in query.expressions}
+    for key, value in query.args.items():
+        if key in ("expressions", "with_", "from_", "joins"):
+            continue
+        nodes = value if isinstance(value, list) else [value]
+        for node in nodes:
+            if not isinstance(node, exp.Expression):
+                continue
+            for sub in node.find_all(exp.Select):
+                sub_ok, sub_msg, _, _, _ = _inspect_query_pii(
+                    sub, local_source_pii
+                )
+                if not sub_ok:
+                    return False, sub_msg, set(), set(), True
+
+    # Validate JOIN ON conditions for subqueries.
+    for join in query.args.get("joins") or []:
+        on_clause = join.args.get("on")
+        if isinstance(on_clause, exp.Expression):
+            for sub in on_clause.find_all(exp.Select):
+                sub_ok, sub_msg, _, _, _ = _inspect_query_pii(
+                    sub, local_source_pii
+                )
+                if not sub_ok:
+                    return False, sub_msg, set(), set(), True
+
+    pii_names: set[str] = set()
+    pii_positions: set[int] = set()
     has_star = False
 
     for idx, projection in enumerate(query.expressions):
+        if id(projection) not in select_ids:
+            continue
+
         if isinstance(projection, exp.Star):
             has_star = True
             for source_name in set(active_sources.values()):
-                for col_name, status in source_taints.get(
-                    source_name, {}
-                ).items():
-                    name_taints[col_name] = _merge_status(
-                        name_taints.get(col_name, "none"), status
-                    )
+                pii_names.update(local_source_pii.get(source_name, set()))
             continue
 
         if isinstance(projection, exp.Column) and projection.name == "*":
@@ -244,54 +230,83 @@ def _analyze_query_taint(
                 else list(set(active_sources.values()))
             )
             for source_name in target_sources:
-                for col_name, status in source_taints.get(
-                    source_name, {}
-                ).items():
-                    name_taints[col_name] = _merge_status(
-                        name_taints.get(col_name, "none"), status
-                    )
+                pii_names.update(local_source_pii.get(source_name, set()))
             continue
 
-        status = _resolve_expression_taint(
-            projection,
-            source_taints,
-            active_sources,
+        expr = (
+            projection.this
+            if isinstance(projection, exp.Alias)
+            else projection
         )
 
-        if status != "none":
-            pos_taints[idx] = status
+        # Rule 1: plain column (with or without alias)
+        if isinstance(expr, exp.Column):
+            if _is_direct_pii_column(expr, local_source_pii, active_sources):
+                pii_positions.add(idx)
+                if isinstance(projection, exp.Alias):
+                    pii_names.add(projection.alias.lower())
+                else:
+                    pii_names.add(expr.name.lower())
+            continue
 
-            if isinstance(projection, exp.Alias):
-                out_name = projection.alias.lower()
-                name_taints[out_name] = _merge_status(
-                    name_taints.get(out_name, "none"), status
-                )
-            elif isinstance(projection, exp.Column):
-                out_name = projection.name.lower()
-                name_taints[out_name] = _merge_status(
-                    name_taints.get(out_name, "none"), status
-                )
-            elif projection.alias_or_name:
-                out_name = projection.alias_or_name.lower()
-                name_taints[out_name] = _merge_status(
-                    name_taints.get(out_name, "none"), status
-                )
+        # Rule 2: COUNT(plain_column) or COUNT(DISTINCT plain_column)
+        if isinstance(expr, exp.Count):
+            if _is_allowed_count_of_pii(
+                expr, local_source_pii, active_sources
+            ):
+                continue
+            return (
+                False,
+                "Email column may only be selected directly or inside COUNT()",
+                set(),
+                set(),
+                True,
+            )
 
-    return name_taints, pos_taints, has_star
+        # Everything else: reject if it references any PII column directly,
+        # through a subquery/CTE alias, or inside a nested subquery.
+        if _expression_references_pii(expr, local_source_pii, active_sources):
+            return (
+                False,
+                "Email column may only be selected directly or inside COUNT()",
+                set(),
+                set(),
+                True,
+            )
+
+    return True, "", pii_names, pii_positions, has_star
 
 
-def _get_sql_taints(
-    sql: str | None,
-) -> tuple[dict[str, str], dict[int, str], bool]:
-    if not sql:
-        return {}, {}, True
+def validate_pii_sql(sql: str) -> tuple[bool, str]:
+    if not sql or not sql.strip():
+        return False, "Empty SQL query"
 
     try:
         tree = sqlglot.parse_one(sql, dialect="postgres")
     except Exception:
-        return {}, {}, True
+        return False, "Invalid SQL syntax"
 
-    return _analyze_query_taint(tree)
+    allowed, message, _, _, _ = _inspect_query_pii(tree)
+    if not allowed:
+        return False, message
+
+    return True, "PII usage is allowed"
+
+
+def _get_sql_pii_outputs(sql: str | None) -> tuple[set[str], set[int], bool]:
+    if not sql:
+        return set(), set(), True
+
+    try:
+        tree = sqlglot.parse_one(sql, dialect="postgres")
+    except Exception:
+        return set(), set(), True
+
+    allowed, _, pii_names, pii_positions, has_star = _inspect_query_pii(tree)
+    if not allowed:
+        return set(), set(), True
+
+    return pii_names, pii_positions, has_star
 
 
 def mask_email(email):
@@ -309,21 +324,18 @@ def mask_email(email):
     return masked_username + "@" + domain
 
 
-def _mask_value(value, status: str = "none"):
+def _mask_value(value, is_pii: bool = False):
     if value is None:
         return None
 
     if isinstance(value, list):
-        return [_mask_value(item, status) for item in value]
+        return [_mask_value(item, is_pii) for item in value]
 
     if isinstance(value, dict):
         return {
             key: _mask_value(
                 val,
-                _merge_status(
-                    status,
-                    "email" if str(key).lower() in PII_COLUMNS else "none",
-                ),
+                is_pii or str(key).lower() in PII_COLUMNS,
             )
             for key, val in value.items()
         }
@@ -331,16 +343,13 @@ def _mask_value(value, status: str = "none"):
     if not isinstance(value, str):
         return value
 
-    if status == "opaque":
-        return "***"
-
     if EMAIL_PATTERN.search(value):
         return EMAIL_PATTERN.sub(
             lambda match: mask_email(match.group(0)),
             value,
         )
 
-    if status == "email" and "@" in value:
+    if is_pii and "@" in value:
         return mask_email(value)
 
     return value
@@ -348,22 +357,16 @@ def _mask_value(value, status: str = "none"):
 
 def mask_pii(row, sql: str | None = None):
 
-    name_taints, pos_taints, has_star = _get_sql_taints(sql)
+    pii_names, pii_positions, has_star = _get_sql_pii_outputs(sql)
     masked_row = {}
 
     for index, (column, value) in enumerate(row.items()):
         col_lower = str(column).lower()
-        status = "none"
-
-        if col_lower in PII_COLUMNS:
-            status = _merge_status(status, "email")
-
-        if col_lower in name_taints:
-            status = _merge_status(status, name_taints[col_lower])
-
-        if not has_star and index in pos_taints:
-            status = _merge_status(status, pos_taints[index])
-
-        masked_row[column] = _mask_value(value, status)
+        is_pii = (
+            col_lower in PII_COLUMNS
+            or col_lower in pii_names
+            or (not has_star and index in pii_positions)
+        )
+        masked_row[column] = _mask_value(value, is_pii)
 
     return masked_row
