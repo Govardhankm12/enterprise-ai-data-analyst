@@ -1,13 +1,28 @@
-from fastapi import APIRouter, UploadFile, File
+from fastapi import APIRouter, Depends, UploadFile, File
+from fastapi.responses import JSONResponse
 import pandas as pd
 import re
 
 from sqlalchemy import text
 
+from app.core.security import get_current_user
 from app.database import engine
 
 
 router = APIRouter()
+
+
+# ========================================
+# PROTECTED TABLES
+# ========================================
+
+PROTECTED_TABLES = {
+    "departments",
+    "employees",
+    "projects",
+    "project_assignments",
+    "audit_logs",
+}
 
 
 # ========================================
@@ -105,7 +120,8 @@ def clean_column_name(column):
 
 @router.post("/upload-csv")
 async def upload_csv(
-    file: UploadFile = File(...)
+    file: UploadFile = File(...),
+    current_user: dict = Depends(get_current_user)
 ):
 
     # ========================================
@@ -126,6 +142,28 @@ async def upload_csv(
             "success": False,
             "message": "Only CSV files are allowed"
         }
+
+
+    # ========================================
+    # CREATE SAFE TABLE NAME & CHECK PROTECTED TABLES
+    # ========================================
+
+    table_name = clean_table_name(
+        file.filename
+    )
+
+
+    if table_name in PROTECTED_TABLES:
+
+        return JSONResponse(
+            status_code=400,
+            content={
+                "success": False,
+                "message": (
+                    f"Cannot overwrite protected table '{table_name}'"
+                )
+            }
+        )
 
 
     # ========================================
@@ -257,15 +295,6 @@ async def upload_csv(
                 + ", ".join(sensitive_found)
             )
         }
-
-
-    # ========================================
-    # CREATE SAFE TABLE NAME
-    # ========================================
-
-    table_name = clean_table_name(
-        file.filename
-    )
 
 
     # ========================================

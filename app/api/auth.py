@@ -45,25 +45,40 @@ ACCESS_TOKEN_EXPIRE_HOURS = 1
 # Later these will come from PostgreSQL
 # ========================================
 
-USERS = {
-    "analyst": {
-        "username": "analyst",
-        "password": pwd_context.hash("analyst123"),
-        "role": "analyst"
-    },
-
-    "manager": {
-        "username": "manager",
-        "password": pwd_context.hash("manager123"),
-        "role": "manager"
-    },
-
-    "admin": {
-        "username": "admin",
-        "password": pwd_context.hash("admin123"),
-        "role": "admin"
-    }
+DEMO_USER_ENV_VARS = {
+    "analyst": "ANALYST_PASSWORD",
+    "manager": "MANAGER_PASSWORD",
+    "admin": "ADMIN_PASSWORD",
 }
+
+
+def load_users():
+    users = {}
+    missing = []
+
+    for username, env_var in DEMO_USER_ENV_VARS.items():
+        password = os.getenv(env_var)
+
+        if not password:
+            missing.append(env_var)
+            continue
+
+        users[username] = {
+            "username": username,
+            "password": pwd_context.hash(password),
+            "role": username,
+        }
+
+    if missing:
+        raise RuntimeError(
+            "Missing required password environment variable(s): "
+            + ", ".join(missing)
+        )
+
+    return users
+
+
+USERS = load_users()
 
 
 # ========================================

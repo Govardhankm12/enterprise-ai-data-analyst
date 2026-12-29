@@ -207,7 +207,7 @@ for the original question.
 
         # Mask PII before returning results
         results = [
-            mask_pii(row)
+            mask_pii(row, sql=sql)
             for row in results
         ]
 
@@ -335,7 +335,7 @@ for the original question.
 
             # Mask PII
             results = [
-                mask_pii(row)
+                mask_pii(row, sql=corrected_sql)
                 for row in results
             ]
 

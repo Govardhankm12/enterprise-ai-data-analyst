@@ -15,6 +15,44 @@ SENSITIVE_COLUMNS = {
     "credit_card",
 }
 
+FORBIDDEN_TABLES = {
+    "audit_logs",
+}
+
+FORBIDDEN_SCHEMAS = {
+    "pg_catalog",
+    "information_schema",
+    "pg_toast",
+}
+
+
+def is_forbidden_table(
+    table_name: str,
+    schema_name: str = "",
+    catalog_name: str = "",
+) -> bool:
+    normalized_table = (table_name or "").lower()
+    normalized_schema = (schema_name or "").lower()
+    normalized_catalog = (catalog_name or "").lower()
+
+    if normalized_catalog:
+        return True
+
+    if normalized_schema and (
+        normalized_schema in FORBIDDEN_SCHEMAS
+        or normalized_schema.startswith("pg_")
+        or normalized_schema != "public"
+    ):
+        return True
+
+    if (
+        normalized_table in FORBIDDEN_TABLES
+        or normalized_table.startswith("pg_")
+    ):
+        return True
+
+    return False
+
 
 ROLE_PERMISSIONS = {
     "analyst": {
@@ -86,6 +124,9 @@ def get_allowed_tables(role: str):
         if table_name in allowed_tables:
             continue
 
+        if is_forbidden_table(table_name):
+            continue
+
         # Uploaded/dynamic tables are available to known roles,
         # except for columns matching the sensitive-name blocklist.
         columns = inspector.get_columns(table_name)
@@ -100,6 +141,9 @@ def get_allowed_tables(role: str):
 
 
 def check_table_permission(role: str, table: str):
+    if is_forbidden_table(table):
+        return False
+
     return table in get_allowed_tables(role)
 
 
@@ -138,6 +182,18 @@ def check_sql_permissions(role: str, sql: str):
 
     for table_node in tree.find_all(exp.Table):
         table_name = table_node.name
+        schema_name = table_node.db
+        catalog_name = table_node.catalog
+
+        if is_forbidden_table(table_name, schema_name, catalog_name):
+            display_name = (
+                f"{schema_name}.{table_name}" if schema_name else table_name
+            )
+            if catalog_name:
+                display_name = f"{catalog_name}.{display_name}"
+            return False, (
+                f"Access to table '{display_name}' is not allowed"
+            )
 
         if table_name not in allowed_tables:
             return False, (
