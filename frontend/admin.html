@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+
+    <meta
+        name="viewport"
+        content="width=device-width, initial-scale=1.0"
+    >
+
+    <title>Admin Dashboard</title>
+
+    <link
+        rel="stylesheet"
+        href="/frontend/admin.css"
+    >
+</head>
+
+<body>
+
+    <!-- Header -->
+
+    <header class="header">
+
+        <div>
+            <h1>Enterprise AI Data Analyst</h1>
+
+            <p>
+                Administration Dashboard
+            </p>
+        </div>
+
+        <div class="user-section">
+
+            <span id="adminInfo"></span>
+
+            <button id="logoutButton">
+                Logout
+            </button>
+
+        </div>
+
+    </header>
+
+
+    <!-- Main -->
+
+    <main class="dashboard">
+
+
+        <!-- Metrics -->
+
+        <section class="metrics-grid">
+
+            <div class="metric-card">
+
+                <h3>Total Queries</h3>
+
+                <p id="totalQueries">
+                    -
+                </p>
+
+            </div>
+
+
+            <div class="metric-card">
+
+                <h3>Successful Queries</h3>
+
+                <p id="successfulQueries">
+                    -
+                </p>
+
+            </div>
+
+
+            <div class="metric-card">
+
+                <h3>Unsafe Blocked</h3>
+
+                <p id="unsafeQueries">
+                    -
+                </p>
+
+            </div>
+
+
+            <div class="metric-card">
+
+                <h3>Permission Denied</h3>
+
+                <p id="permissionDenied">
+                    -
+                </p>
+
+            </div>
+
+
+            <div class="metric-card">
+
+                <h3>Corrected Queries</h3>
+
+                <p id="correctedQueries">
+                    -
+                </p>
+
+            </div>
+
+        </section>
+
+
+        <!-- Query History -->
+
+        <section class="card">
+
+            <h2>Query History</h2>
+
+            <div id="history">
+
+                Loading query history...
+
+            </div>
+
+        </section>
+
+
+    </main>
+
+
+    <script src="/frontend/admin.js"></script>
+
+</body>
+
+</html>

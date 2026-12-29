@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+
+    <meta charset="UTF-8">
+
+    <meta
+        name="viewport"
+        content="width=device-width, initial-scale=1.0"
+    >
+
+    <title>
+        Enterprise AI Data Analyst & SQL Safety Platform
+    </title>
+
+    <link
+        rel="stylesheet"
+        href="/frontend/dashboard.css"
+    >
+
+</head>
+
+
+<body>
+
+    <!-- ========================================
+         HEADER
+    ========================================= -->
+
+    <header class="topbar">
+
+        <div class="brand">
+
+            <div class="brand-icon">
+                AI
+            </div>
+
+            <div>
+
+                <h1>
+                    Enterprise AI Data Analyst
+                    &amp; SQL Safety Platform
+                </h1>
+
+                <span>
+                    AI-powered &amp; Secure Data Analytics
+                </span>
+
+            </div>
+
+        </div>
+
+
+        <div class="user-section">
+
+            <div class="user-info">
+
+                <strong id="userName">
+                    User
+                </strong>
+
+                <span id="userRole">
+                    Role
+                </span>
+
+            </div>
+
+
+            <button
+                id="logoutButton"
+                class="logout-button"
+            >
+                Logout
+            </button>
+
+        </div>
+
+    </header>
+
+
+    <!-- ========================================
+         MAIN CONTENT
+    ========================================= -->
+
+    <main class="dashboard-container">
+
+
+        <!-- ========================================
+             WELCOME
+        ========================================= -->
+
+        <section class="welcome-section">
+
+            <h2>
+                AI Data Workspace
+            </h2>
+
+            <p>
+                Upload your data and ask questions
+                using natural language.
+            </p>
+
+        </section>
+
+
+        <!-- ========================================
+             UPLOAD DATA
+        ========================================= -->
+
+        <section class="card">
+
+            <div class="card-header">
+
+                <div>
+
+                    <h2>
+                        Upload Data
+                    </h2>
+
+                    <p>
+                        Import a CSV file into your
+                        analytics workspace.
+                    </p>
+
+                </div>
+
+            </div>
+
+
+            <div class="upload-area">
+
+                <input
+                    type="file"
+                    id="csvFile"
+                    accept=".csv"
+                >
+
+
+                <button
+                    id="uploadButton"
+                    class="primary-button"
+                >
+                    Upload CSV
+                </button>
+
+            </div>
+
+
+            <p
+                id="uploadMessage"
+                class="status-message"
+            ></p>
+
+        </section>
+
+
+        <!-- ========================================
+             ASK YOUR DATA
+        ========================================= -->
+
+        <section class="card">
+
+            <div class="card-header">
+
+                <div>
+
+                    <h2>
+                        Ask Your Data
+                    </h2>
+
+                    <p>
+                        Ask a business question in
+                        natural language.
+                    </p>
+
+                </div>
+
+            </div>
+
+
+            <textarea
+                id="question"
+                placeholder="Example: Show employees in the Engineering department"
+                rows="4"
+            ></textarea>
+
+
+            <div class="action-row">
+
+                <button
+                    id="analyzeButton"
+                    class="primary-button"
+                >
+                    Analyze Data
+                </button>
+
+                <span
+                    id="analysisStatus"
+                    class="status-message"
+                ></span>
+
+            </div>
+
+        </section>
+
+
+        <!-- ========================================
+             AI EXPLANATION
+        ========================================= -->
+
+        <section class="card">
+
+            <div class="card-header">
+
+                <div>
+
+                    <h2>
+                        AI Explanation
+                    </h2>
+
+                    <p>
+                        Business-friendly summary of
+                        the analyzed results.
+                    </p>
+
+                </div>
+
+            </div>
+
+
+            <div
+                id="explanation"
+                class="result-box"
+            >
+                Your explanation will appear here.
+            </div>
+
+        </section>
+
+
+        <!-- ========================================
+             VISUALIZATION
+        ======================================== -->
+
+        <section class="card">
+
+            <div class="card-header">
+
+                <div>
+
+                    <h2>
+                        Visualization
+                    </h2>
+
+                    <p>
+                        Recommended visualization based
+                        on your query results.
+                    </p>
+
+                </div>
+
+            </div>
+
+
+            <div
+                id="visualization"
+                class="result-box"
+            >
+                Visualization recommendation
+                will appear here.
+            </div>
+
+
+            <div class="chart-container">
+
+                <canvas
+                    id="resultChart"
+                ></canvas>
+
+            </div>
+
+        </section>
+
+
+        <!-- ========================================
+             QUERY RESULTS
+        ========================================= -->
+
+        <section class="card">
+
+            <div class="card-header">
+
+                <div>
+
+                    <h2>
+                        Query Results
+                    </h2>
+
+                    <p>
+                        Data returned from your request.
+                    </p>
+
+                </div>
+
+            </div>
+
+
+            <div
+                id="results"
+                class="table-container"
+            >
+                Results will appear here.
+            </div>
+
+        </section>
+
+
+        <!-- ========================================
+             GENERATED SQL
+        ========================================= -->
+
+        <section class="card">
+
+            <div class="card-header">
+
+                <div>
+
+                    <h2>
+                        Generated SQL
+                    </h2>
+
+                    <p>
+                        SQL generated by the AI and
+                        validated by the security layer.
+                    </p>
+
+                </div>
+
+            </div>
+
+
+            <pre
+                id="sql"
+                class="sql-box"
+            >Generated SQL will appear here.</pre>
+
+        </section>
+
+
+    </main>
+
+
+    <!-- ========================================
+         CHART.JS
+    ========================================= -->
+
+    <script
+        src="https://cdn.jsdelivr.net/npm/chart.js"
+    ></script>
+
+
+    <!-- ========================================
+         DASHBOARD JAVASCRIPT
+    ========================================= -->
+
+    <script
+        src="/frontend/dashboard.js"
+    ></script>
+
+
+</body>
+
+</html>
